@@ -1,0 +1,6 @@
+node_modules/
+.ua/
+.understand-anything/
+*.log
+.DS_Store
+Thumbs.db

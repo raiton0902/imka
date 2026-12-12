@@ -1,0 +1,14 @@
+{
+  "name": "smart-mirror",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Two-screen Smart Mirror Device prototype (right screen + top guidance screen)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "solo": "node solo.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
