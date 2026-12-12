@@ -108,14 +108,32 @@
   };
 
   const BEAT_LABEL = {
-    attract: 'Ready',
-    browse: 'Selection',
+    attract: 'Standby',
     positioning: 'Positioning',
     ready: 'Hold still',
     countdown: 'Capturing',
-    measuring: 'Measuring',
-    result: 'Your size',
+    measuring: 'Scanning',
+    browse: 'Catalog',
+    result: 'Fit Result',
     thanks: 'Complete'
+  };
+
+  const STEPS = [
+    { id: 1, label: 'Stand & Position' },
+    { id: 2, label: 'Scan' },
+    { id: 3, label: 'Browse' },
+    { id: 4, label: 'Fit Result' }
+  ];
+
+  const BEAT_STEP = {
+    attract: 1,
+    positioning: 1,
+    ready: 2,
+    countdown: 2,
+    measuring: 2,
+    browse: 3,
+    result: 4,
+    thanks: 4
   };
 
   let filter = 'All';
@@ -129,7 +147,70 @@
   /* server-clock correction: added to Date.now() so elapsed is measured on the
      server's clock, not each laptop's (skewed) wall clock */
   let clockOffset = 0;
+  let pendingFlipRect = null;
+  let pendingBackFlip = null;
+  let lastRenderedKey = null;
+  let lastFooterKey = null;
+  let lastCountShown = null;
   function nowMs() { return Date.now() + clockOffset; }
+
+  const SPRING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+  const REDUCED_MOTION = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function animatePop(el) {
+    if (!el || REDUCED_MOTION() || !el.animate) return;
+    el.animate(
+      [
+        { opacity: 0.3, transform: 'translateY(12px) scale(0.94)' },
+        { opacity: 1, transform: 'none' }
+      ],
+      { duration: 340, easing: SPRING }
+    );
+  }
+
+  function animateStagger(selector) {
+    if (REDUCED_MOTION()) return;
+    const nodes = document.querySelectorAll(selector);
+    nodes.forEach((el, i) => {
+      if (!el.animate) return;
+      el.animate(
+        [
+          { opacity: 0, transform: 'translateY(14px) scale(0.985)' },
+          { opacity: 1, transform: 'none' }
+        ],
+        { duration: 420, delay: Math.min(i * 45, 240), easing: SPRING, fill: 'both' }
+      );
+    });
+  }
+
+  function runFlipMorph(selector, fromRect) {
+    if (!fromRect || REDUCED_MOTION()) return;
+    const target = document.querySelector(selector);
+    if (!target || !target.animate) return;
+    const to = target.getBoundingClientRect();
+    if (!to.width || !to.height) return;
+    const dx = fromRect.left - to.left;
+    const dy = fromRect.top - to.top;
+    const sx = fromRect.width / to.width;
+    const sy = fromRect.height / to.height;
+    target.animate(
+      [
+        { transformOrigin: 'top left', transform: 'translate(' + dx + 'px, ' + dy + 'px) scale(' + sx + ', ' + sy + ')' },
+        { transformOrigin: 'top left', transform: 'none' }
+      ],
+      { duration: 480, easing: SPRING }
+    );
+  }
+
+  function applyResultEffects(animateStaggerCards) {
+    if (pendingFlipRect) {
+      const rect = pendingFlipRect;
+      pendingFlipRect = null;
+      runFlipMorph('.result-garment .detail-art', rect);
+    }
+    if (animateStaggerCards) animateStagger('.result-side > *');
+    animatePop(document.getElementById('result-size'));
+  }
 
   function garment(kind) {
     const art = ART[kind] || ART.tee;
@@ -147,146 +228,271 @@
     return '<span class="card-price">' + p.price + '</span>';
   }
 
+  function recommendSize(p, m) {
+    let best = p.rec || 'M';
+    let bestScore = Infinity;
+    for (const sz of ['S', 'M', 'L']) {
+      const c = p.chart[sz];
+      if (!c) continue;
+      let score = 0;
+      for (const r of p.rows) {
+        const body = m[r.key];
+        const gar = c[r.key];
+        if (body == null || gar == null) continue;
+        const diff = gar - body;
+        /* Penalize negative ease (too tight); prefer 2–4 cm ease */
+        score += diff < 0 ? Math.abs(diff) * 10 + 20 : Math.abs(diff - 3);
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        best = sz;
+      }
+    }
+    return best;
+  }
+
+  function fitBadge(p) {
+    return '<span class="card-fit">Fit: ' + recommendSize(p, MEASURE) + '</span>';
+  }
+
   function card(p) {
-    return '<button class="card" data-pick="' + p.id + '" aria-label="' + p.name + ', ' + p.price + '">' +
-      '<span class="card-art">' + garment(p.art) + '</span>' +
-      '<span class="card-meta"><span class="card-name">' + p.name + '</span>' + money(p) + '</span>' +
+    const rec = recommendSize(p, MEASURE);
+    return '<button class="card" data-pick="' + p.id + '" aria-label="' + p.name + ', ' + p.price + ', Recommended size ' + rec + '">' +
+      '<span class="card-art">' + fitBadge(p) + garment(p.art) + '</span>' +
+      '<span class="card-meta">' +
+      '<span class="card-title-group"><span class="card-name">' + p.name + '</span>' + money(p) + '</span>' +
+      '<span class="btn-icon" aria-hidden="true">&nearr;</span>' +
+      '</span>' +
       '</button>';
   }
 
   function attractView() {
-    const cats = ['All', 'Tops', 'Shirts', 'Outerwear', 'Bottoms'];
-    const list = CATALOG.filter(p => filter === 'All' || p.cat === filter);
-    return '<section class="view attract">' +
-      '<p class="eyebrow">Store A</p>' +
-      '<h1>Pick a garment</h1>' +
-      '<p class="lede">Choose what you want to try. The mirror measures you and suggests a size.</p>' +
-      '<div class="chips">' + cats.map(c =>
-        '<button class="chip' + (c === filter ? ' is-active' : '') + '" data-chip="' + c + '">' + c + '</button>'
-      ).join('') + '</div>' +
-      (list.length
-        ? '<div class="grid">' + list.map(card).join('') + '</div>'
-        : '<p class="lede">Nothing in this category yet. Pick another one.</p>') +
+    return '<section class="view attract-bento">' +
+      '<div class="bento-dark attract-main">' +
+      '<div>' +
+      '<p class="eyebrow">Store A &mdash; Smart Mirror</p>' +
+      '<h1>Precision fit in twelve seconds.</h1>' +
+      '<p class="lede">Step onto the floor mark for a contactless 3D body scan, then browse tailored size recommendations across the collection.</p>' +
+      '</div>' +
+      '<div class="attract-cta-row">' +
+      '<button class="btn btn-accent btn-hero" data-advance>Start Body Scan &rarr;</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="attract-side">' +
+      '<div class="attract-stat">' +
+      '<div><p class="eyebrow">Scan Duration</p><p class="lede">Contactless optical</p></div>' +
+      '<div class="attract-numeral">12<span>s</span></div>' +
+      '</div>' +
+      '<ol class="attract-steps">' +
+      '<li><span class="step-num">01</span><div><strong>Stand &amp; Scan</strong><span>Align on the floor mark</span></div></li>' +
+      '<li><span class="step-num">02</span><div><strong>Instant Fit</strong><span>Chest, waist &amp; hip matched</span></div></li>' +
+      '<li><span class="step-num">03</span><div><strong>Browse Catalog</strong><span>Recommended size on every piece</span></div></li>' +
+      '</ol>' +
+      '</div>' +
       '</section>';
   }
 
-  function browseView(p) {
-    const sizes = ['S', 'M', 'L'];
-    const chart = '<table class="chart"><thead><tr><th>Size</th>' +
-      p.rows.map(r => '<th>' + r.label + '</th>').join('') + '</tr></thead><tbody>' +
-      sizes.map(sz => '<tr><th>' + sz + '</th>' +
-        p.rows.map(r => '<td>' + p.chart[sz][r.key] + '</td>').join('') + '</tr>').join('') +
-      '</tbody></table>';
+  function positionChipSlider() {
+    const wrap = document.querySelector('.chips');
+    const active = wrap && wrap.querySelector('.chip.is-active');
+    const slider = wrap && wrap.querySelector('.chip-slider');
+    if (!wrap || !active || !slider) return;
+    const wr = wrap.getBoundingClientRect();
+    const ar = active.getBoundingClientRect();
+    slider.style.width = ar.width + 'px';
+    slider.style.transform = 'translateX(' + (ar.left - wr.left - 5) + 'px)';
+  }
 
-    return '<section class="view detail">' +
-      '<div class="detail-art">' + garment(p.art) + '</div>' +
-      '<div class="detail-body">' +
-      '<p class="eyebrow">' + p.gender + ' &middot; ' + p.cat + '</p>' +
-      '<h1>' + p.name + '</h1>' +
-      '<p class="price">' + p.price + '</p>' +
-      '<p class="lede">' + p.desc + '</p>' +
-      '<div class="meta"><span>Available sizes</span><span>S &middot; M &middot; L</span></div>' +
-      '<p class="eyebrow chart-label">Size chart &middot; cm</p>' +
-      chart +
-      '<ol class="steps"><li>Pick a garment</li><li>Stand on the mark</li><li>Get your size</li></ol>' +
-      '</div></section>';
+  function browseView() {
+    const cats = ['All', 'Tops', 'Shirts', 'Outerwear', 'Bottoms'];
+    const list = CATALOG.filter(p => filter === 'All' || p.cat === filter);
+    return '<section class="view browse">' +
+      '<div class="bento-dark profile-bar">' +
+      '<div>' +
+      '<p class="eyebrow">Your Body Profile</p>' +
+      '<div class="profile-metrics">' +
+      '<div class="metric-item"><span class="metric-val">' + MEASURE.chest + '</span><span class="metric-unit">cm Chest</span></div>' +
+      '<div class="metric-item"><span class="metric-val">' + MEASURE.waist + '</span><span class="metric-unit">cm Waist</span></div>' +
+      '<div class="metric-item"><span class="metric-val">' + MEASURE.hip + '</span><span class="metric-unit">cm Hip</span></div>' +
+      '</div>' +
+      '</div>' +
+      '<button class="btn btn-rescan" data-rescan>&#x21BA; Rescan</button>' +
+      '</div>' +
+      '<div class="browse-head">' +
+      '<div><h1>Recommended for you</h1></div>' +
+      '<div class="chips"><span class="chip-slider" aria-hidden="true"></span>' + cats.map(c =>
+        '<button class="chip' + (c === filter ? ' is-active' : '') + '" data-chip="' + c + '">' + c + '</button>'
+      ).join('') + '</div>' +
+      '</div>' +
+      '<div class="grid" id="catalog-grid">' +
+      (list.length
+        ? list.map(card).join('')
+        : '<p class="lede">Nothing in this category yet. Pick another one.</p>') +
+      '</div>' +
+      '</section>';
   }
 
   function waitingView(label, title, sub) {
-    return '<section class="view waiting">' +
+    return '<section class="view center-stage">' +
+      '<div class="bento stage-card">' +
       '<p class="eyebrow">' + label + '</p>' +
       '<h1>' + title + '</h1>' +
       '<p class="lede">' + sub + '</p>' +
+      '<div class="radar-wrap" id="radar" data-hint="stand" aria-hidden="true">' +
+      '<div class="radar-ring"></div><div class="radar-ring is-inner"></div><div class="radar-dot"></div>' +
+      '</div>' +
       '<div class="mini" id="mini"></div>' +
+      '</div>' +
+      '</section>';
+  }
+
+  function readyView() {
+    return '<section class="view center-stage">' +
+      '<div class="bento stage-card">' +
+      '<div class="ready-ring" aria-hidden="true"><span></span></div>' +
+      '<p class="eyebrow">Ready</p>' +
+      '<h1>Hold still</h1>' +
+      '<p class="lede">Keep both feet on the mark. Scan begins in a moment.</p>' +
+      '</div>' +
       '</section>';
   }
 
   function countdownView() {
     return '<section class="view count-wrap">' +
+      '<div class="bento-dark count-card">' +
       '<p class="eyebrow">Hold your position</p>' +
+      '<div class="count-dial">' +
+      '<svg class="count-ring" viewBox="0 0 260 260" aria-hidden="true">' +
+      '<circle class="ring-bg" cx="130" cy="130" r="120"/>' +
+      '<circle class="ring-fg" id="count-ring" cx="130" cy="130" r="120"/>' +
+      '</svg>' +
       '<div class="count" id="count">3</div>' +
+      '</div>' +
+      '</div>' +
       '</section>';
   }
 
-  function measuringView(p) {
+  function measurePhase(elapsed) {
+    const p = Math.min(1, Math.max(0, elapsed) / 12000);
+    if (p < 0.20) return '01 / DETECTING \u00B7 2D POSE & SILHOUETTE';
+    if (p < 0.40) return '02 / DE-CLOTHING \u00B7 STRIPPING APPAREL LAYER';
+    if (p < 0.65) return '03 / RECONSTRUCTING \u00B7 3D SMPL MESH INFLATION';
+    if (p < 0.88) return '04 / POLISHING \u00B7 DIFFUSION SURFACE REFINEMENT';
+    return '05 / CALIBRATING \u00B7 METRIC SCALE LOCKED';
+  }
+
+  function measuringView() {
     return '<section class="view measure">' +
-      '<div class="measure-copy">' +
-      '<p class="eyebrow">Measuring</p>' +
-      '<h1>Reading your body</h1>' +
-      '<p class="lede">' + p.name + ' &middot; ' + p.price + '</p>' +
+      '<div class="bento measure-copy">' +
+      '<div>' +
+      '<p class="eyebrow">BODY SCANNING</p>' +
+      '<h1 id="measure-title" style="margin:12px 0 14px">Reading your body</h1>' +
+      '<p class="lede">Keep still while AI reconstructs and refines your 3D proportions from a 2D frame.</p>' +
+      '<div class="zone-list">' +
+      '<div class="zone-item is-active" id="zone-0"><span>01 &middot; UPPER BODY &amp; CHEST</span><span id="val-0">0 CM</span></div>' +
+      '<div class="zone-item" id="zone-1"><span>02 &middot; TORSO &amp; WAIST</span><span id="val-1">0 CM</span></div>' +
+      '<div class="zone-item" id="zone-2"><span>03 &middot; HIP &amp; PROPORTIONS</span><span id="val-2">0 CM</span></div>' +
+      '</div>' +
+      '</div>' +
+      '<div>' +
+      '<div class="engine-box">' +
+      '<div class="measure-phase" id="measure-phase">01 / DETECTING &middot; 2D POSE &amp; SILHOUETTE</div>' +
       '<div class="bar" aria-hidden="true"><i id="progress"></i></div>' +
-      '<p class="caption">Drag up and down — the scan ring reads your body, then your size appears.</p>' +
+      '</div>' +
+      '<p class="lede" style="margin-top:14px;font-size:13px">Drag on the 3D scan model to orbit or sweep.</p>' +
+      '</div>' +
       '</div>' +
       '<div class="figure">' +
-      '<iframe src="hairline-scan.html?theme=light&amp;play=1" title="Body scan" scrolling="no"></iframe>' +
+      '<iframe src="hairline-scan.html?theme=dark&amp;play=1&amp;embed=1" title="Body scan" scrolling="no" onload="this.classList.add(\'is-loaded\')"></iframe>' +
       '</div>' +
       '</section>';
+  }
+
+  function deltaBadge(body, garmentVal) {
+    if (body == null) return '';
+    const diff = garmentVal - body;
+    if (diff >= 0 && diff <= 4) return '<span class="delta-pill is-fit">Perfect Fit</span>';
+    if (diff > 4) return '<span class="delta-pill">+' + diff + ' cm ease</span>';
+    return '<span class="delta-pill is-tight">' + diff + ' cm snug</span>';
   }
 
   function resultView(p, s) {
-    const size = s.size || p.rec;
+    const rec = recommendSize(p, MEASURE);
+    const size = s.size || rec;
+    const isRec = size === rec;
     const chart = p.chart[size];
     const rows = p.rows.map(r => {
       const body = MEASURE[r.key];
       return '<tr><th>' + r.label + '</th><td>' + (body == null ? '&mdash;' : body + ' cm') +
-        '</td><td>' + chart[r.key] + ' cm</td></tr>';
+        '</td><td>' + chart[r.key] + ' cm' + deltaBadge(body, chart[r.key]) + '</td></tr>';
     }).join('');
 
     const consent = s.consent === null
-      ? '<div class="consent">' +
-        '<p>Share this measurement to improve AI recommendations?</p>' +
+      ? '<div class="bento consent">' +
+        '<p>Save anonymous measurement profile to calibrate future size matching?</p>' +
         '<div class="consent-actions">' +
         '<button class="btn btn-secondary" data-consent="yes">Yes</button>' +
         '<button class="btn btn-secondary" data-consent="no">No</button>' +
         '</div></div>'
-      : '<div class="consent">' +
+      : '<div class="bento consent">' +
         '<p class="consent-note' + (s.consent ? ' is-yes' : '') + '">' +
         (s.consent ? 'Saved. Thank you for contributing.' : 'No data shared. Your measurement is discarded.') +
         '</p></div>';
 
-    return '<section class="view result">' +
-      '<p class="eyebrow">' + p.gender + ' &middot; ' + p.name + '</p>' +
-      '<div class="result-grid">' +
-      '<div class="result-main">' +
-      '<div class="size">' + size + '</div>' +
-      '<p class="fit">Fits at the chest, slightly loose at the waist. You decide the final size.</p>' +
-      '<div class="size-picker">' + ['S', 'M', 'L'].map(sz =>
-        '<button class="size-option' + (sz === size ? ' is-selected' : '') + '" data-size="' + sz + '" ' +
-        'aria-pressed="' + (sz === size) + '">' + sz + '</button>'
-      ).join('') + '</div>' +
+    return '<section class="view result-grid">' +
+      '<div class="bento result-garment">' +
+      '<div class="detail-art">' + garment(p.art) + '</div>' +
+      '<div class="result-garment-meta">' +
+      '<p class="eyebrow">' + p.gender + ' &middot; ' + p.cat + '</p>' +
+      '<h2>' + p.name + '</h2>' +
+      '<p class="price">' + p.price + '</p>' +
+      '<p class="lede">' + p.desc + '</p>' +
+      '</div>' +
       '</div>' +
       '<div class="result-side">' +
-      '<table class="compare"><tbody>' +
-      '<tr><th>Measurement</th><td>You</td><td>Size ' + size + '</td></tr>' +
+      '<div class="result-hero">' +
+      '<div>' +
+      '<span class="rec-badge' + (isRec ? ' is-rec' : '') + '">' + (isRec ? 'Recommended: Size ' + rec : 'Recommended: ' + rec + ' &middot; Viewing ' + size) + '</span>' +
+      '<div class="size" id="result-size">' + size + '</div>' +
+      '</div>' +
+      '<div class="size-picker">' + ['S', 'M', 'L'].map(sz =>
+        '<button class="size-option' + (sz === size ? ' is-selected' : '') + '" data-size="' + sz + '" ' +
+        'aria-pressed="' + (sz === size) + '">' + sz + (sz === rec ? '<span class="size-rec-dot">Fit</span>' : '') + '</button>'
+      ).join('') + '</div>' +
+      '</div>' +
+      '<div class="bento compare-card">' +
+      '<table class="compare"><thead><tr><th>Measurement</th><th>You</th><th>Size ' + size + '</th></tr></thead><tbody>' +
       rows +
       '</tbody></table>' +
+      '</div>' +
       consent +
       '</div>' +
-      '</div></section>';
+      '</section>';
   }
 
   function thanksView() {
-    return '<section class="view waiting">' +
+    return '<section class="view center-stage">' +
+      '<div class="bento-dark stage-card">' +
       '<p class="eyebrow">All done</p>' +
       '<h1>Thank you</h1>' +
       '<p class="lede">Step away from the mark and the mirror will reset for the next customer.</p>' +
+      '</div>' +
       '</section>';
   }
+
   function footerView(s) {
     switch (s.beat) {
-      case 'browse':
-        /* with no shared clock there is no "next beat" to ask for */
-        if (CLOCK) return '';
-        return '<button class="btn btn-secondary" data-cancel>Back</button>' +
-          '<button class="btn btn-primary" data-advance>Measure me</button>';
       case 'positioning':
         if (CLOCK) return '';
         return '<button class="btn btn-secondary" data-cancel>Cancel</button>' +
           '<button class="btn btn-primary" data-advance>I\'m ready</button>';
+      case 'browse':
+        if (CLOCK) return '';
+        return '<button class="btn btn-secondary" data-finish>Finish</button>';
       case 'result':
         if (CLOCK) return '';
-        return '<button class="btn btn-secondary" data-cancel>Pick another</button>' +
-          '<button class="btn btn-primary" data-advance>Done</button>';
+        return '<button class="btn btn-secondary" data-back-catalog>Back to catalog</button>' +
+          '<button class="btn btn-primary" data-finish>Done</button>';
       default:
         return '';
     }
@@ -297,58 +503,168 @@
     if (node) node.innerHTML = html;
   }
 
+  function renderStepper(beat) {
+    const active = BEAT_STEP[beat] || 1;
+    const html = STEPS.map(st => {
+      const cls = st.id < active ? 'is-done' : (st.id === active ? 'is-active' : '');
+      return '<span class="stepper-item ' + cls + '">' +
+        '<span class="stepper-num">' + st.id + '</span>' +
+        '<span class="stepper-text">' + st.label + '</span>' +
+        '</span>';
+    }).join('');
+    setHTML('stepper', html);
+  }
+
   function renderInput(s) {
     const p = BY_ID[s.product] || BY_ID[DEFAULT_PRODUCT];
-    document.getElementById('beat-label').textContent = BEAT_LABEL[s.beat] || '';
+    const inClockPick = Boolean(CLOCK && localPick && BY_ID[localPick] && s.beat !== 'thanks');
 
     /* drop a hand-picked garment only when a new loop starts, not on every repaint */
     const entering = s.beat !== lastBeatSeen;
     lastBeatSeen = s.beat;
     if (entering && (s.beat === 'attract' || s.beat === 'thanks')) localPick = null;
 
-    let html = '';
-    switch (s.beat) {
-      case 'attract': html = attractView(); break;
-      case 'browse': html = browseView(p); break;
-      case 'positioning': html = waitingView('Position', 'Follow the top screen', 'Face the mirror and follow the distance cues.'); break;
-      case 'ready': html = waitingView('Ready', 'Hold still', 'Keep both feet on the mark.'); break;
-      case 'countdown': html = countdownView(); break;
-      case 'measuring': html = measuringView(p); break;
-      case 'result': html = resultView(p, s); break;
-      case 'thanks': html = thanksView(); break;
-      default: html = '';
-    }
+    const activeBeat = inClockPick ? 'result' : s.beat;
+    const activeProduct = inClockPick ? localPick : s.product;
+    const renderKey = [activeBeat, activeProduct, s.size, s.consent, filter, inClockPick ? 'clock-pick' : 'normal'].join('|');
+    const footerKey = inClockPick ? 'clock-pick' : s.beat + '|' + (CLOCK ? '1' : '0');
 
-    /* clock mode: a tapped garment stays on screen over the running beat */
-    if (CLOCK && localPick && BY_ID[localPick] && s.beat !== 'thanks') {
-      html = browseView(BY_ID[localPick]);
-      document.getElementById('beat-label').textContent = 'Selection';
+    const beatBadge = document.getElementById('beat-label');
+    beatBadge.textContent = inClockPick ? 'Fit Result' : (BEAT_LABEL[s.beat] || '');
+    beatBadge.classList.toggle('is-scanning', !inClockPick && s.beat === 'measuring');
+    renderStepper(activeBeat);
+
+    if (renderKey !== lastRenderedKey) {
+      const prevMode = lastRenderedKey ? lastRenderedKey.split('|')[0] : null;
+      const beatChanged = prevMode !== activeBeat;
+      lastRenderedKey = renderKey;
+
+      let html = '';
+      if (inClockPick) {
+        html = resultView(BY_ID[localPick], { ...s, product: localPick });
+      } else {
+        switch (s.beat) {
+          case 'attract': html = attractView(); break;
+          case 'positioning': html = waitingView('Position', 'Follow the top screen', 'Face the mirror and follow the distance cues.'); break;
+          case 'ready': html = readyView(); break;
+          case 'countdown': html = countdownView(); break;
+          case 'measuring': html = measuringView(); break;
+          case 'browse': html = browseView(); break;
+          case 'result': html = resultView(p, s); break;
+          case 'thanks': html = thanksView(); break;
+          default: html = '';
+        }
+      }
+
       setHTML('main', html);
-      setHTML('footer', '<button class="btn btn-secondary" data-unpick>Back to list</button>');
-      return;
+
+      if (activeBeat === 'result') {
+        applyResultEffects(beatChanged || Boolean(pendingFlipRect));
+      } else if (activeBeat === 'browse') {
+        requestAnimationFrame(positionChipSlider);
+        if (pendingBackFlip) {
+          const back = pendingBackFlip;
+          pendingBackFlip = null;
+          runFlipMorph('[data-pick="' + back.id + '"] .card-art', back.rect);
+        } else if (beatChanged) {
+          animateStagger('.grid .card');
+        }
+      } else if (beatChanged && activeBeat === 'attract') {
+        animateStagger('.attract-bento > *, .attract-steps li');
+      }
     }
 
-    setHTML('main', html);
-    setHTML('footer', footerView(s));
-    updateInput(s, nowMs() - s.startedAt);
+    if (footerKey !== lastFooterKey) {
+      lastFooterKey = footerKey;
+      setHTML('footer', inClockPick
+        ? '<button class="btn btn-secondary" data-unpick>Back to catalog</button>'
+        : footerView(s));
+    }
+
+    if (!inClockPick) updateInput(s, nowMs() - s.startedAt);
   }
 
   function updateInput(s, elapsed) {
+    const safeElapsed = Math.max(0, elapsed);
     if (s.beat === 'countdown') {
       const node = document.getElementById('count');
-      if (node) node.textContent = String(Math.max(1, 3 - Math.floor(elapsed / 1000)));
+      const val = String(Math.min(3, Math.max(1, 3 - Math.floor(safeElapsed / 1000))));
+      if (node && node.textContent !== val) {
+        node.textContent = val;
+        animatePop(node);
+      }
+      const ring = document.getElementById('count-ring');
+      if (ring) {
+        const p = Math.min(1, safeElapsed / 3000);
+        ring.style.strokeDashoffset = String(754 * (1 - p));
+      }
     }
     if (s.beat === 'measuring') {
+      const p = Math.min(1, safeElapsed / 12000);
       const bar = document.getElementById('progress');
-      if (bar) bar.style.setProperty('--p', String(Math.min(1, elapsed / 12000)));
+      if (bar) bar.style.setProperty('--p', String(p));
+      const phase = document.getElementById('measure-phase');
+      if (phase) phase.textContent = measurePhase(safeElapsed);
+
+      const titleEl = document.getElementById('measure-title');
+      if (titleEl) {
+        titleEl.textContent = p < 0.65 ? 'Reading your body' : (p < 0.88 ? 'Polishing 3D mesh' : 'Metric scale locked');
+      }
+
+      const beatBadge = document.getElementById('beat-label');
+      if (beatBadge) {
+        beatBadge.textContent = p < 0.65 ? 'Scanning' : (p < 0.88 ? 'Polishing Mesh' : 'Completed');
+      }
+
+      const targets = [MEASURE.chest, MEASURE.waist, MEASURE.hip];
+      const windows = [[0.40, 0.72], [0.52, 0.82], [0.64, 0.92]];
+      const activeIdx = p < 0.52 ? 0 : (p < 0.72 ? 1 : 2);
+      for (let i = 0; i < 3; i++) {
+        const z = document.getElementById('zone-' + i);
+        const valEl = document.getElementById('val-' + i);
+        if (z) {
+          z.classList.toggle('is-done', p >= windows[i][1]);
+          z.classList.toggle('is-active', p >= windows[i][0] && p < windows[i][1]);
+        }
+        if (valEl) {
+          const [t0, t1] = windows[i];
+          const localP = Math.max(0, Math.min(1, (p - t0) / (t1 - t0)));
+          valEl.textContent = Math.round(localP * targets[i]) + ' CM';
+        }
+      }
     }
     if (s.beat === 'positioning') {
       const mini = document.getElementById('mini');
-      if (mini) mini.textContent = TL.hintAt(elapsed).text;
+      const radar = document.getElementById('radar');
+      const hint = TL.hintAt(safeElapsed);
+      if (mini) {
+        mini.textContent = hint.text;
+        mini.className = 'mini' + (hint.tone ? ' ' + hint.tone : '');
+      }
+      if (radar) radar.dataset.hint = hint.id;
     }
   }
 
   let lastHint = null;
+
+  let topState = { word: null, sub: null, cue: null, scan: null };
+
+  function ensureTopShell() {
+    const host = document.getElementById('top');
+    let shell = host.querySelector('.top');
+    if (!shell) {
+      host.innerHTML =
+        '<div class="top">' +
+        '<div class="top-pill">Store A &middot; Smart Mirror</div>' +
+        '<div class="word" id="word"></div>' +
+        '<div class="sub" id="top-sub" hidden></div>' +
+        '<div class="cue" id="top-cue" hidden></div>' +
+        '<div class="scan" id="top-scan" hidden></div>' +
+        '</div>';
+      shell = host.querySelector('.top');
+    }
+    return shell;
+  }
 
   function paintTop(s, elapsed) {
     let word = '';
@@ -356,7 +672,7 @@
     let tone = '';
     let cueName = 'none';
     let anim = '';
-    let extra = '';
+    let showScan = false;
 
     switch (s.beat) {
       case 'attract':
@@ -364,12 +680,6 @@
         sub = 'On the mark';
         cueName = 'down';
         anim = 'hint-down';
-        break;
-      case 'browse':
-        word = 'Look right';
-        sub = 'Pick on the screen';
-        cueName = 'right';
-        anim = 'hint-right';
         break;
       case 'positioning': {
         const hint = TL.hintAt(elapsed);
@@ -385,33 +695,66 @@
         tone = 'tone-success';
         break;
       case 'countdown':
-        word = String(Math.max(1, 3 - Math.floor(elapsed / 1000)));
+        word = String(Math.min(3, Math.max(1, 3 - Math.floor(Math.max(0, elapsed) / 1000))));
         break;
       case 'measuring':
         word = 'Measuring';
-        extra = '<div class="scan"></div>';
+        showScan = true;
+        break;
+      case 'browse':
+        word = 'Scan complete';
+        sub = 'Pick a garment on the right';
+        cueName = 'right';
+        anim = 'hint-right';
         break;
       case 'result':
-        word = 'Done';
-        sub = 'See screen';
-        tone = 'tone-success';
+        word = 'Check your fit';
+        sub = 'See right screen';
         cueName = 'right';
+        anim = 'hint-right';
         break;
       case 'thanks':
         word = 'Thank you';
+        tone = 'tone-success';
         break;
       default:
         word = '';
     }
 
-    const cls = ['top', tone, anim, s.beat === 'countdown' ? 'is-count' : ''].filter(Boolean).join(' ');
-    document.getElementById('top').innerHTML =
-      '<div class="' + cls + '">' +
-      '<div class="word" id="word">' + word + '</div>' +
-      (sub ? '<div class="sub">' + sub + '</div>' : '') +
-      (cueName !== 'none' ? '<div class="cue">' + cue(cueName) + '</div>' : '') +
-      extra +
-      '</div>';
+    let canvasClass = '';
+    if (s.beat === 'countdown' || tone === 'tone-warning') canvasClass = 'canvas-vermilion';
+
+    const shell = ensureTopShell();
+    const cls = ['top', canvasClass, tone, anim, s.beat === 'countdown' ? 'is-count' : ''].filter(Boolean).join(' ');
+    if (shell.className !== cls) shell.className = cls;
+
+    const wordEl = document.getElementById('word');
+    const subEl = document.getElementById('top-sub');
+    const cueEl = document.getElementById('top-cue');
+    const scanEl = document.getElementById('top-scan');
+
+    if (word !== topState.word) {
+      topState.word = word;
+      wordEl.textContent = word;
+      animatePop(wordEl);
+    }
+    if (sub !== topState.sub) {
+      topState.sub = sub;
+      subEl.textContent = sub;
+      subEl.hidden = !sub;
+      if (sub) animatePop(subEl);
+    }
+    if (cueName !== topState.cue) {
+      topState.cue = cueName;
+      cueEl.innerHTML = cueName !== 'none' ? cue(cueName) : '';
+      cueEl.hidden = cueName === 'none';
+      if (cueName !== 'none') animatePop(cueEl);
+    }
+    if (showScan !== topState.scan) {
+      topState.scan = showScan;
+      scanEl.hidden = !showScan;
+    }
+    lastCountShown = s.beat === 'countdown' ? word : null;
   }
 
   function renderTop(s) {
@@ -421,7 +764,12 @@
   function updateTop(s, elapsed) {
     if (s.beat === 'countdown') {
       const node = document.getElementById('word');
-      if (node) node.textContent = String(Math.max(1, 3 - Math.floor(elapsed / 1000)));
+      const val = String(Math.min(3, Math.max(1, 3 - Math.floor(Math.max(0, elapsed) / 1000))));
+      if (node && val !== lastCountShown) {
+        lastCountShown = val;
+        node.textContent = val;
+        animatePop(node);
+      }
       return;
     }
     if (s.beat === 'positioning') {
@@ -499,6 +847,7 @@
         switch (msg.type) {
           case 'pick':
             product = msg.product;
+            size = null;
             listeners.forEach(fn => fn(snapshot(Date.now())));
             break;
           case 'size':
@@ -510,7 +859,7 @@
             listeners.forEach(fn => fn(snapshot(Date.now())));
             break;
           default:
-            /* advance / cancel belong to the shared clock; there is none here */
+            /* advance / cancel / rescan / finish belong to the shared clock */
             break;
         }
       }
@@ -534,6 +883,7 @@
 
     return {
       onState(fn) { listeners.push(fn); },
+      close() { es.close(); },
       send(msg) {
         msg.cid = CID;
         fetch('/event', {
@@ -618,20 +968,26 @@
         });
     }
 
-    fetch('/roles')
-      .then(r => r.json())
-      .then(taken => {
-        note.textContent = '';
-        paint(taken);
-      })
-      .catch(() => {
-        staticHost = true;
-        paint({ input: false, top: false });
-        note.textContent = 'No server here: each screen runs the demo clock on its own.';
-      });
+    function pollRoles() {
+      fetch('/roles')
+        .then(r => r.json())
+        .then(taken => {
+          note.textContent = '';
+          paint(taken);
+        })
+        .catch(() => {
+          staticHost = true;
+          paint({ input: false, top: false });
+          note.textContent = 'No server here: each screen runs the demo clock on its own.';
+        });
+    }
 
+    pollRoles();
     paintPair();
-    setInterval(paintPair, 4000);
+    setInterval(() => {
+      paintPair();
+      pollRoles();
+    }, 4000);
 
     wrap.addEventListener('click', e => {
       const btn = e.target.closest('[data-role]');
@@ -670,9 +1026,11 @@
     CLOCK = true;
     attach(localSource());
   } else {
-    attach(remoteSource(role, () => { gotState = true; }));
+    const remote = remoteSource(role, () => { gotState = true; });
+    attach(remote);
     setTimeout(() => {
       if (!gotState) {
+        remote.close();
         CLOCK = true;
         attach(localSource());
         showOffline();
@@ -700,6 +1058,8 @@
 
     const pick = e.target.closest('[data-pick]');
     if (pick) {
+      const art = pick.querySelector('.card-art');
+      if (art) pendingFlipRect = art.getBoundingClientRect();
       if (CLOCK) localPick = pick.dataset.pick;
       source.send({ type: 'pick', product: pick.dataset.pick });
       if (CLOCK && current) renderInput(current);
@@ -708,6 +1068,8 @@
 
     const unpick = e.target.closest('[data-unpick]');
     if (unpick) {
+      const detailArt = document.querySelector('.result-garment .detail-art');
+      if (detailArt && localPick) pendingBackFlip = { id: localPick, rect: detailArt.getBoundingClientRect() };
       localPick = null;
       if (current) renderInput(current);
       return;
@@ -720,23 +1082,45 @@
     if (size) { source.send({ type: 'size', value: size.dataset.size }); return; }
 
     const chip = e.target.closest('[data-chip]');
-    if (chip) { filter = chip.dataset.chip; renderInput(current); return; }
+    if (chip) {
+      filter = chip.dataset.chip;
+      source.send({ type: 'activity' });
+      const chips = document.querySelectorAll('.chips .chip');
+      chips.forEach(c => c.classList.toggle('is-active', c.dataset.chip === filter));
+      positionChipSlider();
+      const grid = document.getElementById('catalog-grid');
+      if (grid) {
+        const list = CATALOG.filter(p => filter === 'All' || p.cat === filter);
+        grid.innerHTML = list.length
+          ? list.map(card).join('')
+          : '<p class="lede">Nothing in this category yet. Pick another one.</p>';
+        animateStagger('#catalog-grid .card');
+      } else {
+        renderInput(current);
+      }
+      return;
+    }
+
+    const rescan = e.target.closest('[data-rescan]');
+    if (rescan) { source.send({ type: 'rescan' }); return; }
+
+    const backCatalog = e.target.closest('[data-back-catalog]');
+    if (backCatalog) {
+      const detailArt = document.querySelector('.result-garment .detail-art');
+      if (detailArt && current && current.product) {
+        pendingBackFlip = { id: current.product, rect: detailArt.getBoundingClientRect() };
+      }
+      source.send({ type: 'back-to-catalog' });
+      return;
+    }
+
+    const finish = e.target.closest('[data-finish]');
+    if (finish) { source.send({ type: 'finish' }); return; }
 
     const cancel = e.target.closest('[data-cancel]');
     if (cancel) { source.send({ type: 'cancel' }); return; }
 
     const advance = e.target.closest('[data-advance]');
     if (advance) { source.send({ type: 'advance' }); return; }
-
-    if (e.target.closest('[data-control]')) return;
-
-    /* the garment page is a form, not a slide: it advances only on its own buttons */
-    if (current && current.beat === 'browse') return;
-
-    /* measuring is hands-on: touches drive the scan figure, never skip the beat;
-       the scan plays out and continues to the result on its own */
-    if (current && current.beat === 'measuring') return;
-
-    source.send({ type: 'advance' });
   });
 })();

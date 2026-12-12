@@ -7,11 +7,11 @@
 
   const BEATS = [
     { name: 'attract', ms: 12000 },
-    { name: 'browse', ms: 12000 },
     { name: 'positioning', ms: 12000 },
     { name: 'ready', ms: 2000 },
     { name: 'countdown', ms: 3000 },
     { name: 'measuring', ms: 12000 },
+    { name: 'browse', ms: 16000 },
     { name: 'result', ms: 14000 },
     { name: 'thanks', ms: 6000 }
   ];

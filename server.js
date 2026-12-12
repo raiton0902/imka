@@ -44,6 +44,7 @@ function broadcast() {
 function setBeat(name) {
   state = { ...state, beat: name, startedAt: Date.now(), seq: state.seq + 1 };
   if (name === 'attract') {
+    state.product = DEFAULT_PRODUCT;
     state.size = null;
     state.consent = null;
   }
@@ -51,18 +52,25 @@ function setBeat(name) {
   schedule();
 }
 
-/* Only the measurement chain runs itself. Attract, browse and positioning wait
-   for the visitor: a garment tap, "Measure me", then "I'm ready" once the
-   distance cues settle. Measuring plays its scan animation and continues to
-   the result on its own (touches drive the figure but never skip the beat).
-   Result + thanks then return to attract on their own (~20 s total) ready for
-   the next customer. */
-const AUTO_BEATS = new Set(['ready', 'countdown', 'measuring', 'result', 'thanks']);
+/* Scan-first flow: attract waits for "Start Body Scan", positioning waits for
+   "I'm ready". Ready -> countdown -> measuring auto-advance into browse (post-scan
+   catalog). Browse and result wait for the visitor, and thanks returns to attract.
+   Interactive waiting beats auto-reset to attract after 45 s of inactivity. */
+const AUTO_BEATS = new Set(['ready', 'countdown', 'measuring', 'thanks']);
+const IDLE_BEATS = new Set(['positioning', 'browse', 'result']);
+const IDLE_TIMEOUT_MS = 45000;
 
 function schedule() {
   clearTimeout(timer);
-  if (!AUTO_BEATS.has(state.beat)) return;
-  timer = setTimeout(() => setBeat(nextName(state.beat)), currentBeat().ms);
+  if (AUTO_BEATS.has(state.beat)) {
+    timer = setTimeout(() => setBeat(nextName(state.beat)), currentBeat().ms);
+  } else if (IDLE_BEATS.has(state.beat)) {
+    timer = setTimeout(() => setBeat('attract'), IDLE_TIMEOUT_MS);
+  }
+}
+
+function resetIdle() {
+  if (IDLE_BEATS.has(state.beat)) schedule();
 }
 
 function roles() {
@@ -160,8 +168,18 @@ function handleEvent(req, res) {
         setBeat(nextName(state.beat));
         break;
       case 'pick':
-        state = { ...state, product: String(msg.product || state.product) };
+        state = { ...state, product: String(msg.product || state.product), size: null };
+        setBeat('result');
+        break;
+      case 'rescan':
+        state = { ...state, size: null, consent: null };
+        setBeat('positioning');
+        break;
+      case 'back-to-catalog':
         setBeat('browse');
+        break;
+      case 'finish':
+        setBeat('thanks');
         break;
       case 'cancel':
         setBeat('attract');
@@ -169,10 +187,15 @@ function handleEvent(req, res) {
       case 'consent':
         state = { ...state, consent: !!msg.value, seq: state.seq + 1 };
         broadcast();
+        resetIdle();
         break;
       case 'size':
         state = { ...state, size: msg.value ? String(msg.value) : null, seq: state.seq + 1 };
         broadcast();
+        resetIdle();
+        break;
+      case 'activity':
+        resetIdle();
         break;
       case 'release-role':
         if (client) client.role = null;
@@ -215,7 +238,7 @@ const server = http.createServer((req, res) => {
 
   const safe = path.normalize(pathname).replace(/^([/\\])+/, '');
   const file = path.join(PUBLIC, safe);
-  if (!file.startsWith(PUBLIC)) {
+  if (file !== PUBLIC && !file.startsWith(PUBLIC + path.sep)) {
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('Forbidden');
   }
