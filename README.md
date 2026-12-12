@@ -141,20 +141,11 @@ server.js                  state machine, SSE sync, role registry, manual flow +
 solo.js                    one-laptop mode: starts server.js, then opens input + top tabs
 start.bat                  two-laptop mode launcher (server only)
 start-solo.bat             one-laptop mode launcher (server + two tabs)
-scan.js                    Hairline figure source
 public/                    the three pages, app.js, timeline.js, styles.css
-public/hairline-scan.html  generated figure page (do not hand-edit)
-docs/PRD.md                specs, API, acceptance checklist
-docs/DESIGN_PRD.md         design tokens, typography, motion, figure rules
-docs/screens/              screenshots of every surface
+public/hairline-scan.html  scan figure page used by the measuring beat
+LICENSE                    MIT license
 ```
 
-## Changing the figure
+## License
 
-`public/hairline-scan.html` is generated — never hand-edit it. Edit `scan.js`,
-rebuild, and re-validate:
-
-```
-node <skill>/build.mjs scan.js public/hairline-scan.html
-node <skill>/validate.mjs public/hairline-scan.html
-```
+MIT — see [LICENSE](LICENSE).
